@@ -593,6 +593,45 @@ export default {
       }
     }
 
-    return jsonResponse({ error: 'Not found' }, 404);
+    if (url.pathname.startsWith('/api/')) {
+      return jsonResponse({ error: 'Not found' }, 404);
+    }
+
+    // Serve SPA & Basic Pitch model static assets via edge-cached GitHub Pages origin
+    // (When deployed via `wrangler deploy`, Workers Static Assets intercepts non-/api/* automatically.)
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      return new Response('Method not allowed', { status: 405 });
+    }
+
+    const STATIC_ORIGIN = 'https://ishaimeresman.github.io/shirily';
+    const cleanPath = url.pathname === '/' ? '/index.html' : url.pathname;
+    const targetUrl = `${STATIC_ORIGIN}${cleanPath}`;
+    let upstream = await fetch(targetUrl, {
+      method: request.method,
+      cf: { cacheEverything: true, cacheTtl: cleanPath.startsWith('/assets/') || cleanPath.startsWith('/models/') ? 86400 : 300 },
+    } as RequestInit);
+
+    // SPA fallback for client routes without file extensions
+    if (upstream.status === 404 && !cleanPath.includes('.')) {
+      upstream = await fetch(`${STATIC_ORIGIN}/index.html`, {
+        method: request.method,
+        cf: { cacheEverything: true, cacheTtl: 300 },
+      } as RequestInit);
+    }
+
+    const headers = new Headers(upstream.headers);
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (cleanPath.startsWith('/assets/') || cleanPath.startsWith('/models/')) {
+      headers.set('Cache-Control', 'public, max-age=86400');
+    } else {
+      headers.set('Cache-Control', 'public, max-age=180');
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers,
+    });
   },
 } satisfies ExportedHandler<Env>;
